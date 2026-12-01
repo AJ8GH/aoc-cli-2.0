@@ -1,3 +1,4 @@
 session.*
 out
 !.idea/runConfigurations
+.aider*
