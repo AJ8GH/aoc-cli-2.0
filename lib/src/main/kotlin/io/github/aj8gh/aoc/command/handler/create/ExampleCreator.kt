@@ -138,11 +138,7 @@ class ExampleCreator(
         if (ulStart <= firstIdentifierPos) continue
         val precedingP = findPrecedingParagraph(partOneHtml, ulStart)
         if (EXTRA_EXAMPLE_IDENTIFIERS.any { precedingP.contains(it) }) {
-          val ulContent = ulMatch.groupValues.get(1)
-          for (liMatch in LI_CODE_REGEX.findAll(ulContent)) {
-            val liStart = liMatch.groups.get(0)!!.range.first
-            collected.add(LocatedExample(ulStart + liStart, sanitise(liMatch.groupValues.get(1))))
-          }
+          collectUlExamples(ulMatch, partOneHtml, realInput, collected)
         }
       }
     }
@@ -166,11 +162,7 @@ class ExampleCreator(
         val ulStart = ulMatch.groups.get(0)!!.range.first
         val precedingP = findPrecedingParagraph(partOneHtml, ulStart)
         if (FALLBACK_IDENTIFIERS.any { precedingP.contains(it) }) {
-          val ulContent = ulMatch.groupValues.get(1)
-          for (liMatch in LI_CODE_REGEX.findAll(ulContent)) {
-            val liStart = liMatch.groups.get(0)!!.range.first
-            collected.add(LocatedExample(ulStart + liStart, sanitise(liMatch.groupValues.get(1))))
-          }
+          collectUlExamples(ulMatch, partOneHtml, realInput, collected)
           if (collected.isNotEmpty()) break
         }
       }
@@ -190,6 +182,34 @@ class ExampleCreator(
     return sanitise(rawAnswer).trim()
   }
 
+  private fun collectUlExamples(
+    ulMatch: MatchResult,
+    partOneHtml: String,
+    realInput: String?,
+    collected: MutableList<LocatedExample>,
+  ) {
+    val ulStart = ulMatch.groups.get(0)!!.range.first
+    val ulEnd = ulMatch.groups.get(0)!!.range.last
+    val ulContent = ulMatch.groupValues.get(1)
+    val items = LI_CODE_REGEX.findAll(ulContent)
+      .map { sanitise(it.groupValues.get(1)).trimEnd('\n', '\r') }
+      .toList()
+    if (items.isEmpty()) return
+
+    val realLineCount = realInput?.trim()?.lines()?.count { it.isNotBlank() } ?: 1
+    val afterUlText = HTML_TAG_REGEX.replace(partOneHtml.substring(ulEnd), "").lowercase()
+    val combinesLines = afterUlText.contains("above") ||
+        afterUlText.contains("following the instructions")
+
+    if (realLineCount > 1 || combinesLines) {
+      collected.add(LocatedExample(ulStart, items.joinToString("\n") + "\n"))
+    } else {
+      for ((idx, item) in items.withIndex()) {
+        collected.add(LocatedExample(ulStart + idx, "$item\n"))
+      }
+    }
+  }
+
   private fun isCompatibleWithRealInput(candidate: String, realInput: String?): Boolean {
     if (realInput.isNullOrBlank()) return true
     val realLines = realInput.trim().lines().filter { it.isNotBlank() }
@@ -198,8 +218,8 @@ class ExampleCreator(
 
     val realIsPureNumbers = realLines.all { line -> line.trim().all { it.isDigit() || it in " ,-+" } }
     if (realIsPureNumbers) {
-      val candHasLetters = candLines.any { line -> line.any { it.isLetter() } }
-      if (candHasLetters) return false
+      val candHasWords = candLines.any { line -> Regex("""[a-zA-Z]{3,}""").containsMatchIn(line) }
+      if (candHasWords) return false
     }
     return true
   }

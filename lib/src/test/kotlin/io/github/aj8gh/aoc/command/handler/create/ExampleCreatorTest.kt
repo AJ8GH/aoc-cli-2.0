@@ -75,14 +75,14 @@ class ExampleCreatorTest : BaseTest() {
   companion object {
     @JvmStatic
     private fun inputProvider() = listOf(
-//      Arguments.of(Y15, D1),
-//      Arguments.of(Y15, D2),
-//      Arguments.of(Y15, D3),
-//      Arguments.of(Y15, D4),
-//      Arguments.of(Y15, D5),
-//      Arguments.of(Y15, D6),
+      Arguments.of(Y15, D1),
+      Arguments.of(Y15, D2),
+      Arguments.of(Y15, D3),
+      Arguments.of(Y15, D4),
+      Arguments.of(Y15, D5),
+      Arguments.of(Y15, D6),
       Arguments.of(Y15, D7),
-//      Arguments.of(Y15, D8),
+      Arguments.of(Y15, D8),
       Arguments.of(Y15, D9),
 
       Arguments.of(Y21, D1),
