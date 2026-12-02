@@ -69,8 +69,10 @@ class ExampleCreatorTest : BaseTest() {
       .todaysExampleIsCreatedAsExpected(expectedExamples())
   }
 
-  private fun expectedExamples() =
-    File("${EXAMPLE_DIR}y${props.year()}/d${props.day()}/example.txt")
+  private fun expectedExamples() = File("${EXAMPLE_DIR}y${props.year()}/d${props.day()}")
+    .listFiles { _, name -> name.matches(Regex("""example(?:-\d+)?\.txt""")) }
+    ?.sortedBy { it.name }
+    ?: emptyList()
 
   companion object {
     @JvmStatic

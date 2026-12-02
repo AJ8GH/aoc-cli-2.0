@@ -96,8 +96,17 @@ class Then {
     return this
   }
 
-  fun todaysExampleIsCreatedAsExpected(expected: File): Then {
-    assertEquals(trimLines(expected), trimLines(files.exampleFile()))
+  fun todaysExampleIsCreatedAsExpected(expected: List<File>): Then {
+    val actual = files.exampleFile().parentFile
+      .listFiles { _, name -> name.matches(Regex("""example(?:-\d+)?\.txt""")) }
+      ?.sortedBy { it.name }
+      ?: emptyList()
+
+    assertEquals(expected.size, actual.size)
+    expected.forEachIndexed { i, f ->
+      assertEquals(trimLines(f), trimLines(actual[i]))
+    }
+
     return this
   }
 

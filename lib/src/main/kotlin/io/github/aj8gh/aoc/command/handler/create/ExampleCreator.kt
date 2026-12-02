@@ -9,7 +9,9 @@ private val P_TAG_REGEX = Regex("""<p>(.*?)</p>""", RegexOption.DOT_MATCHES_ALL)
 private val TRAILING_COLON_CODE_REGEX = Regex(""":\s*<code>(.*?)</code>\s*\.?\s*$""")
 private val INLINE_STRING_CODE_REGEX = Regex("""hexadecimal string <code>(.*?)</code>""")
 private val UL_LIST_REGEX = Regex("""<ul>(.*?)</ul>""", RegexOption.DOT_MATCHES_ALL)
-private val LI_CODE_REGEX = Regex("""<li>.*?<code>(.*?)</code>""", RegexOption.DOT_MATCHES_ALL)
+private val LI_TAG_REGEX = Regex("""<li>(.*?)</li>""", RegexOption.DOT_MATCHES_ALL)
+private val CODE_TAG_REGEX = Regex("""<code>(.*?)</code>""", RegexOption.DOT_MATCHES_ALL)
+private val MULTI_CODE_LI_REGEX = Regex("""^\s*<code>(.*?)</code>\s*(?:and|,)\s*<code>(.*?)</code>""")
 private val EMPHASISED_CODE_REGEX = Regex("""<code><em>(.*?)</em></code>|<em><code>(.*?)</code></em>""")
 private val HTML_TAG_REGEX = Regex("""<[^>]+>""")
 
@@ -59,10 +61,11 @@ class ExampleCreator(
     if (!files.readmeCacheFile().exists()) return
 
     val html = files.readmeCacheFile().readText()
-    val partOneHtml = ARTICLE_REGEX.find(html)?.groupValues?.get(1) ?: html
+    val articles = ARTICLE_REGEX.findAll(html).map { it.groupValues.get(1) }.toList()
+      .ifEmpty { listOf(html) }
     val realInput = files.inputFile().takeIf { it.exists() }?.readText()
 
-    val examples = extractExamples(partOneHtml, realInput)
+    val examples = extractAllExamples(articles, realInput)
     if (examples.isEmpty()) {
       log.warn("Could not extract example input from README")
       console.echo("Example not found")
@@ -78,14 +81,37 @@ class ExampleCreator(
       writer.write(targetFile, example)
     }
 
-    extractPartOneAnswer(partOneHtml)?.let { answer ->
+    extractPartOneAnswer(articles.first())?.let { answer ->
       log.info("Detected Part 1 example answer: $answer")
     }
   }
 
-  internal fun extractExamples(partOneHtml: String, realInput: String? = null): List<String> {
-    val lowerHtml = partOneHtml.lowercase()
-    val preBlocks = PRE_CODE_REGEX.findAll(partOneHtml).toList()
+  internal fun extractAllExamples(articles: List<String>, realInput: String? = null): List<String> {
+    val partOneHadPreBlock = PRE_CODE_REGEX.containsMatchIn(articles.first())
+    val partOneExamples = extractExamples(articles.first(), realInput, isPartOne = true)
+    val partOneWasCombinedUl = !partOneHadPreBlock &&
+        partOneExamples.size == 1 &&
+        partOneExamples.first().trim().lines().size > 1
+
+    val partTwoExamples = articles.drop(1).flatMap { articleHtml ->
+      if (partOneHadPreBlock || partOneWasCombinedUl) {
+        // Only extract explicit new <pre><code> blocks in Part 2, never walkthrough <ul> lists
+        extractExamples(articleHtml, realInput, isPartOne = false, allowUlFallback = false)
+      } else {
+        extractExamples(articleHtml, realInput, isPartOne = false, allowUlFallback = true)
+      }
+    }
+
+    return (partOneExamples + partTwoExamples).distinct()
+  }
+
+  internal fun extractExamples(
+    articleHtml: String,
+    realInput: String? = null,
+    isPartOne: Boolean = true,
+    allowUlFallback: Boolean = true,
+  ): List<String> {    val lowerHtml = articleHtml.lowercase()
+    val preBlocks = PRE_CODE_REGEX.findAll(articleHtml).toList()
 
     val firstIdentifierPos = PRIMARY_IDENTIFIERS
       .mapNotNull { id -> lowerHtml.indexOf(id).takeIf { it >= 0 } }
@@ -94,7 +120,7 @@ class ExampleCreator(
     val collected = mutableListOf<LocatedExample>()
 
     if (firstIdentifierPos != null) {
-      val explicitInlineParagraphs = P_TAG_REGEX.findAll(partOneHtml).mapNotNull { pMatch ->
+      val explicitInlineParagraphs = P_TAG_REGEX.findAll(articleHtml).mapNotNull { pMatch ->
         val pRange = pMatch.groups.get(0)!!.range
         if (pRange.last <= firstIdentifierPos) return@mapNotNull null
         val inner = pMatch.groupValues.get(1)
@@ -125,7 +151,7 @@ class ExampleCreator(
         if (block == firstPre) continue
         val blockStart = block.groups.get(0)!!.range.first
         if (blockStart <= firstIdentifierPos) continue
-        val precedingPMatch = P_TAG_REGEX.findAll(partOneHtml.substring(0, blockStart)).lastOrNull() ?: continue
+        val precedingPMatch = P_TAG_REGEX.findAll(articleHtml.substring(0, blockStart)).lastOrNull() ?: continue
         if (precedingPMatch.groups.get(0)!!.range.first in inlineClaimedParagraphs) continue
         val precedingP = HTML_TAG_REGEX.replace(precedingPMatch.groupValues.get(1), "").lowercase().trim()
         if (EXTRA_EXAMPLE_IDENTIFIERS.any { precedingP.contains(it) }) {
@@ -133,17 +159,17 @@ class ExampleCreator(
         }
       }
 
-      for (ulMatch in UL_LIST_REGEX.findAll(partOneHtml)) {
+      for (ulMatch in UL_LIST_REGEX.findAll(articleHtml)) {
         val ulStart = ulMatch.groups.get(0)!!.range.first
         if (ulStart <= firstIdentifierPos) continue
-        val precedingP = findPrecedingParagraph(partOneHtml, ulStart)
+        val precedingP = findImmediatePrecedingParagraph(articleHtml, ulStart) ?: continue
         if (EXTRA_EXAMPLE_IDENTIFIERS.any { precedingP.contains(it) }) {
-          collectUlExamples(ulMatch, partOneHtml, realInput, collected)
+          collectUlExamples(ulMatch, articleHtml, realInput, collected)
         }
       }
     }
 
-    if (collected.isEmpty() && preBlocks.isNotEmpty()) {
+    if (collected.isEmpty() && isPartOne && preBlocks.isNotEmpty()) {
       val fallbackPos = FALLBACK_IDENTIFIERS
         .mapNotNull { id -> lowerHtml.indexOf(id).takeIf { it >= 0 } }
         .minOrNull()
@@ -157,12 +183,13 @@ class ExampleCreator(
       }
     }
 
-    if (collected.isEmpty()) {
-      for (ulMatch in UL_LIST_REGEX.findAll(partOneHtml)) {
+    if (collected.isEmpty() && allowUlFallback) {
+      val allowedIdentifiers = if (isPartOne) FALLBACK_IDENTIFIERS else PRIMARY_IDENTIFIERS
+      for (ulMatch in UL_LIST_REGEX.findAll(articleHtml)) {
         val ulStart = ulMatch.groups.get(0)!!.range.first
-        val precedingP = findPrecedingParagraph(partOneHtml, ulStart)
-        if (FALLBACK_IDENTIFIERS.any { precedingP.contains(it) }) {
-          collectUlExamples(ulMatch, partOneHtml, realInput, collected)
+        val precedingP = findImmediatePrecedingParagraph(articleHtml, ulStart) ?: continue
+        if (allowedIdentifiers.any { precedingP.contains(it) }) {
+          collectUlExamples(ulMatch, articleHtml, realInput, collected)
           if (collected.isNotEmpty()) break
         }
       }
@@ -184,22 +211,36 @@ class ExampleCreator(
 
   private fun collectUlExamples(
     ulMatch: MatchResult,
-    partOneHtml: String,
+    articleHtml: String,
     realInput: String?,
     collected: MutableList<LocatedExample>,
   ) {
     val ulStart = ulMatch.groups.get(0)!!.range.first
     val ulEnd = ulMatch.groups.get(0)!!.range.last
     val ulContent = ulMatch.groupValues.get(1)
-    val items = LI_CODE_REGEX.findAll(ulContent)
-      .map { sanitise(it.groupValues.get(1)).trimEnd('\n', '\r') }
-      .toList()
+
+    val items = LI_TAG_REGEX.findAll(ulContent).flatMap { liMatch ->
+      val liInner = liMatch.groupValues.get(1)
+      val multiMatch = MULTI_CODE_LI_REGEX.find(liInner)
+      if (multiMatch != null) {
+        listOf(
+          sanitise(multiMatch.groupValues.get(1)).trimEnd('\n', '\r'),
+          sanitise(multiMatch.groupValues.get(2)).trimEnd('\n', '\r'),
+        )
+      } else {
+        CODE_TAG_REGEX.find(liInner)
+          ?.let { listOf(sanitise(it.groupValues.get(1)).trimEnd('\n', '\r')) }
+          ?: emptyList()
+      }
+    }.toList()
+
     if (items.isEmpty()) return
 
     val realLineCount = realInput?.trim()?.lines()?.count { it.isNotBlank() } ?: 1
-    val afterUlText = HTML_TAG_REGEX.replace(partOneHtml.substring(ulEnd), "").lowercase()
+    val afterUlText = HTML_TAG_REGEX.replace(articleHtml.substring(ulEnd), "").lowercase()
     val combinesLines = afterUlText.contains("above") ||
-        afterUlText.contains("following the instructions")
+        afterUlText.contains("following the instructions") ||
+        afterUlText.contains("total")
 
     if (realLineCount > 1 || combinesLines) {
       collected.add(LocatedExample(ulStart, items.joinToString("\n") + "\n"))
@@ -231,10 +272,14 @@ class ExampleCreator(
     return File(primaryFile.parentFile, numberedName)
   }
 
-  private fun findPrecedingParagraph(html: String, blockStartIndex: Int): String {
+  private fun findImmediatePrecedingParagraph(html: String, blockStartIndex: Int): String? {
     val beforeBlock = html.substring(0, blockStartIndex)
-    val lastParagraph = P_TAG_REGEX.findAll(beforeBlock).lastOrNull()?.groupValues?.get(1) ?: ""
-    return HTML_TAG_REGEX.replace(lastParagraph, "").lowercase().trim()
+    val lastPMatch = P_TAG_REGEX.findAll(beforeBlock).lastOrNull() ?: return null
+    val between = html.substring(lastPMatch.groups.get(0)!!.range.last + 1, blockStartIndex)
+    if (between.contains("<pre>") || between.contains("<ul>") || between.contains("</article>")) {
+      return null
+    }
+    return HTML_TAG_REGEX.replace(lastPMatch.groupValues.get(1), "").lowercase().trim()
   }
 
   private fun sanitisePreBlock(raw: String): String {
